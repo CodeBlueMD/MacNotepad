@@ -7,9 +7,119 @@ public final class EditorTextView: NSTextView {
     public var currentLineHighlightColor: NSColor = NSColor.white.withAlphaComponent(0.04)
     var language: SyntaxLanguage = .plainText
     var autoCloseBrackets = true
+    var liveMarkdownFormattingEnabled = true
 
-    private var isMarkdown: Bool { language == .markdown }
+    private var isMarkdown: Bool {
+        language == .markdown || (language == .plainText && liveMarkdownFormattingEnabled)
+    }
+    private var supportsListEditing: Bool {
+        language == .markdown || language == .plainText
+    }
     private var nsText: NSString { string as NSString }
+
+    // MARK: - Rich Copy & Paste (Maintain Format / Paste Without Formatting)
+
+    /// Pastes clipboard content, preserving rich formatting (bold, italic, headings, lists, links, code)
+    /// as lightweight Markdown when Markdown formatting is active.
+    public override func paste(_ sender: Any?) {
+        if liveMarkdownFormattingEnabled && isMarkdown,
+           let richMarkdown = RichPasteConverter.markdownFromPasteboard(.general),
+           !richMarkdown.isEmpty {
+            insertPlain(richMarkdown)
+            Task { @MainActor in
+                WorkspaceStore.shared.flashStatus("Pasted with formatting (⇧⌘V for plain text)")
+            }
+            return
+        }
+        pasteWithoutFormatting(sender)
+    }
+
+    /// Pastes raw plain text from the clipboard, removing all rich formatting.
+    @objc public func pasteWithoutFormatting(_ sender: Any?) {
+        guard let plain = NSPasteboard.general.string(forType: .string) else {
+            super.pasteAsPlainText(sender)
+            return
+        }
+        let normalized = plain.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        insertPlain(normalized)
+    }
+
+    /// Copies selected text as plain text, and when in Markdown mode also places rendered HTML/RTF
+    /// on the pasteboard so pasting into Mail, Word, or Notes preserves formatting.
+    public override func copy(_ sender: Any?) {
+        let sel = selectedRange()
+        guard sel.length > 0 else {
+            super.copy(sender)
+            return
+        }
+        let raw = nsText.substring(with: sel)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(raw, forType: .string)
+
+        if liveMarkdownFormattingEnabled && isMarkdown {
+            let html = MarkdownService.html(from: raw)
+            if let htmlData = html.data(using: .utf8) {
+                pb.setData(htmlData, forType: .html)
+            }
+            if let attr = MarkdownService.attributedString(from: raw, title: ""),
+               let rtfData = try? attr.data(
+                   from: NSRange(location: 0, length: attr.length),
+                   documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+               ) {
+                pb.setData(rtfData, forType: .rtf)
+            }
+        }
+    }
+
+    /// Right-click context menu matching Windows 11 Notepad (Paste, Paste without Formatting, Clear Formatting, Format submenu).
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu(title: "Editor")
+        let hasSelection = selectedRange().length > 0
+
+        let cutItem = NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "")
+        cutItem.isEnabled = hasSelection
+        menu.addItem(cutItem)
+
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+        copyItem.isEnabled = hasSelection
+        menu.addItem(copyItem)
+
+        menu.addItem(NSMenuItem(title: "Paste", action: #selector(paste(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Paste without Formatting", action: #selector(pasteWithoutFormatting(_:)), keyEquivalent: ""))
+
+        menu.addItem(.separator())
+
+        let formatMenu = NSMenu(title: "Format")
+        formatMenu.addItem(NSMenuItem(title: "Bold", action: #selector(toggleBold(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Italic", action: #selector(toggleItalic(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Strikethrough", action: #selector(toggleStrikethrough(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Highlight", action: #selector(toggleHighlight(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Inline Code", action: #selector(toggleInlineCode(_:)), keyEquivalent: ""))
+        formatMenu.addItem(.separator())
+        formatMenu.addItem(NSMenuItem(title: "Heading 1", action: #selector(makeHeading1(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Heading 2", action: #selector(makeHeading2(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Heading 3", action: #selector(makeHeading3(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Body Text", action: #selector(makeBodyText(_:)), keyEquivalent: ""))
+        formatMenu.addItem(.separator())
+        formatMenu.addItem(NSMenuItem(title: "Bulleted List", action: #selector(makeBullet(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Numbered List", action: #selector(makeNumbered(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Checklist", action: #selector(makeTodo(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Insert Link", action: #selector(insertLink(_:)), keyEquivalent: ""))
+        formatMenu.addItem(NSMenuItem(title: "Insert Table", action: #selector(insertTable(_:)), keyEquivalent: ""))
+
+        let formatParent = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+        formatParent.submenu = formatMenu
+        menu.addItem(formatParent)
+
+        menu.addItem(NSMenuItem(title: "Clear Formatting", action: #selector(clearFormatting(_:)), keyEquivalent: ""))
+
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Insert Today's Date", action: #selector(insertDate(_:)), keyEquivalent: ""))
+
+        return menu
+    }
 
     // MARK: - Focus
 
@@ -146,7 +256,7 @@ public final class EditorTextView: NSTextView {
         let beforeCaret = nsText.substring(with: NSRange(location: lineRange.location, length: sel.location - lineRange.location))
         let indent = String(beforeCaret.prefix { $0 == " " || $0 == "\t" })
 
-        if isMarkdown, let item = MarkdownService.listItem(beforeCaret) {
+        if supportsListEditing, let item = MarkdownService.listItem(beforeCaret) {
             if item.text.trimmingCharacters(in: .whitespaces).isEmpty {
                 // Enter on an empty list item ends the list (outdents first if nested).
                 if item.indent > 0 {
@@ -168,7 +278,7 @@ public final class EditorTextView: NSTextView {
             insertPlain("\n" + indent + marker)
             return
         }
-        if isMarkdown, beforeCaret.trimmingCharacters(in: .whitespaces).hasPrefix(">") {
+        if supportsListEditing, beforeCaret.trimmingCharacters(in: .whitespaces).hasPrefix(">") {
             if beforeCaret.trimmingCharacters(in: .whitespaces) == ">" {
                 replace(NSRange(location: lineRange.location, length: sel.location - lineRange.location), with: "", select: nil)
             } else {
@@ -196,7 +306,7 @@ public final class EditorTextView: NSTextView {
     }
 
     private var indentUnit: String {
-        if isMarkdown { return "  " }
+        if supportsListEditing { return "  " }
         if string.contains("\n\t") { return "\t" }
         return language == .json || language == .html || language == .javascript || language == .css ? "  " : "    "
     }
@@ -205,7 +315,7 @@ public final class EditorTextView: NSTextView {
         let sel = selectedRange()
         let lines = nsText.lineRange(for: sel)
         let multiLine = nsText.substring(with: sel).contains("\n")
-        if multiLine || (isMarkdown && MarkdownService.listItem(nsText.substring(with: lines)) != nil) {
+        if multiLine || (supportsListEditing && MarkdownService.listItem(nsText.substring(with: lines)) != nil) {
             indentLines(sender)
         } else if language != .plainText {
             insertPlain(indentUnit)
@@ -233,7 +343,10 @@ public final class EditorTextView: NSTextView {
         guard shouldChangeText(in: range, replacementString: text) else { return }
         textStorage?.replaceCharacters(in: range, with: text)
         didChangeText()
-        if let select { setSelectedRange(select) }
+        if let select {
+            setSelectedRange(select)
+            scrollRangeToVisible(select)
+        }
     }
 
     /// Range covering all whole lines touched by the selection (without the final newline of the document).
@@ -248,16 +361,30 @@ public final class EditorTextView: NSTextView {
         return nsText.lineRange(for: adjusted)
     }
 
-    /// Applies `transform` to each line of the selected block and reselects the block.
+    /// Applies `transform` to each line of the selected block.
+    /// Preserves a 0-length caret when no text was selected so typing or hitting Enter doesn't overwrite the line.
     private func transformLines(_ transform: ([String]) -> [String]) {
+        let initialSelection = selectedRange()
         let block = selectedLineBlock()
         var text = nsText.substring(with: block)
         let hadNewline = text.hasSuffix("\n")
         if hadNewline { text.removeLast() }
-        var newText = transform(text.components(separatedBy: "\n")).joined(separator: "\n")
-        if hadNewline { newText += "\n" }
-        let length = (newText as NSString).length - (hadNewline ? 1 : 0)
-        replace(block, with: newText, select: NSRange(location: block.location, length: max(0, length)))
+        let oldLength = (text as NSString).length
+        let newBody = transform(text.components(separatedBy: "\n")).joined(separator: "\n")
+        let newBodyLength = (newBody as NSString).length
+        let newText = hadNewline ? newBody + "\n" : newBody
+
+        let nextSelection: NSRange
+        if initialSelection.length == 0 {
+            let delta = newBodyLength - oldLength
+            let offsetInBlock = max(0, initialSelection.location - block.location)
+            let target = min(block.location + newBodyLength, max(block.location, block.location + offsetInBlock + delta))
+            nextSelection = NSRange(location: target, length: 0)
+        } else {
+            nextSelection = NSRange(location: block.location, length: max(0, newBodyLength))
+        }
+
+        replace(block, with: newText, select: nextSelection)
     }
 
     // MARK: - Line commands (Notepad++)
@@ -443,7 +570,10 @@ public final class EditorTextView: NSTextView {
     private func setLinePrefix(_ prefix: String, numbered: Bool = false) {
         transformLines { lines in
             var n = 0
-            let allHave = lines.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty || Self.stripBlockPrefix($0).prefix == prefix || (numbered && Self.stripBlockPrefix($0).isNumbered) }
+            let nonEmptyLines = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            let allHave = !nonEmptyLines.isEmpty && nonEmptyLines.allSatisfy {
+                Self.stripBlockPrefix($0).prefix == prefix || (numbered && Self.stripBlockPrefix($0).isNumbered)
+            }
             return lines.map { line in
                 guard !line.trimmingCharacters(in: .whitespaces).isEmpty || lines.count == 1 else { return line }
                 let parts = Self.stripBlockPrefix(line)
@@ -473,10 +603,78 @@ public final class EditorTextView: NSTextView {
     @objc func makeHeading1(_ sender: Any?) { setLinePrefix("# ") }
     @objc func makeHeading2(_ sender: Any?) { setLinePrefix("## ") }
     @objc func makeHeading3(_ sender: Any?) { setLinePrefix("### ") }
+    @objc func makeHeading4(_ sender: Any?) { setLinePrefix("#### ") }
+    @objc func makeHeading5(_ sender: Any?) { setLinePrefix("##### ") }
+    @objc func makeHeading6(_ sender: Any?) { setLinePrefix("###### ") }
     @objc func makeTodo(_ sender: Any?) { setLinePrefix("- [ ] ") }
     @objc func makeBullet(_ sender: Any?) { setLinePrefix("- ") }
     @objc func makeNumbered(_ sender: Any?) { setLinePrefix("1. ", numbered: true) }
     @objc func makeQuote(_ sender: Any?) { setLinePrefix("> ") }
+
+    /// Strips heading/list prefixes and inline Markdown markers (`**`, `__`, `*`, `_`, `~~`, `==`, `` ` ``, links) from the selected lines.
+    @objc func clearFormatting(_ sender: Any?) {
+        transformLines { lines in
+            lines.map { line in
+                let p = Self.stripBlockPrefix(line)
+                var cleaned = p.body
+                if let regex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\([^\\)]+\\)") {
+                    let range = NSRange(location: 0, length: (cleaned as NSString).length)
+                    cleaned = regex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "$1")
+                }
+                for marker in ["***", "**", "__", "~~", "==", "`", "*"] {
+                    cleaned = cleaned.replacingOccurrences(of: marker, with: "")
+                }
+                if let underscoreItalic = try? NSRegularExpression(pattern: "(?<!\\w)_([^_]+)_(?!\\w)") {
+                    let range = NSRange(location: 0, length: (cleaned as NSString).length)
+                    cleaned = underscoreItalic.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "$1")
+                }
+                return p.indent + cleaned
+            }
+        }
+    }
+
+    @objc func insertTable2x2(_ sender: Any?) {
+        insertBlock("| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n", selectOffset: 2, selectLength: 8)
+    }
+
+    @objc func insertTable4x4(_ sender: Any?) {
+        insertBlock("| Column 1 | Column 2 | Column 3 | Column 4 |\n| --- | --- | --- | --- |\n|  |  |  |  |\n|  |  |  |  |\n|  |  |  |  |\n", selectOffset: 2, selectLength: 8)
+    }
+
+    @objc func sortLinesAscending(_ sender: Any?) {
+        transformLines { $0.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending } }
+    }
+
+    @objc func deduplicateSelectedLines(_ sender: Any?) {
+        transformLines { lines in
+            var seen = Set<String>()
+            return lines.filter { seen.insert($0).inserted }
+        }
+    }
+
+    @objc func trimWhitespace(_ sender: Any?) {
+        transformLines { lines in
+            lines.map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
+        }
+    }
+
+    @objc func uppercaseSelected(_ sender: Any?) {
+        let sel = selectedRange().length > 0 ? selectedRange() : selectedLineBlock()
+        let updated = nsText.substring(with: sel).uppercased()
+        replace(sel, with: updated, select: sel)
+    }
+
+    @objc func lowercaseSelected(_ sender: Any?) {
+        let sel = selectedRange().length > 0 ? selectedRange() : selectedLineBlock()
+        let updated = nsText.substring(with: sel).lowercased()
+        replace(sel, with: updated, select: sel)
+    }
+
+    @objc func titleCaseSelected(_ sender: Any?) {
+        let sel = selectedRange().length > 0 ? selectedRange() : selectedLineBlock()
+        let updated = nsText.substring(with: sel).capitalized
+        replace(sel, with: updated, select: sel)
+    }
 
     @objc func toggleCheckbox(_ sender: Any?) {
         transformLines { lines in

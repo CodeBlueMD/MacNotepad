@@ -7,11 +7,17 @@ import AppKit
 struct MacNotepadApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ObservedObject private var store = WorkspaceStore.shared
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("MacNotepad", id: "main") {
             MainWorkspaceView()
                 .frame(minWidth: 700, minHeight: 450)
+                .onAppear {
+                    let open = openWindow
+                    appDelegate.openMainWindow = { open(id: "main") }
+                    store.openMainWindow = { open(id: "main") }
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .commands { MacNotepadCommands(store: store) }
@@ -20,6 +26,8 @@ struct MacNotepadApp: App {
 
 /// Handles Finder "Open With", `macnotepad://` links, the Dock menu, and saving the session on quit.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var openMainWindow: (() -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Screenshot/demo helper: MACNOTEPAD_WINDOW_SIZE=1440x900 sizes and centers the main window.
         if let size = ProcessInfo.processInfo.environment["MACNOTEPAD_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }),
@@ -56,7 +64,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil) }
+        if !flag {
+            if let existing = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) {
+                existing.makeKeyAndOrderFront(nil)
+            } else {
+                openMainWindow?()
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
         return true
     }
 
@@ -69,13 +84,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func dockNewTab() {
         Task { @MainActor in
             WorkspaceStore.shared.newTab()
+            openMainWindow?()
             NSApp.activate(ignoringOtherApps: true)
         }
     }
 }
 
-/// Sends an editor command down the responder chain to the focused `EditorTextView`.
+/// Sends an editor command directly to the active `EditorTextView` (and focuses it if needed),
+/// so toolbar buttons and menus work even after a SwiftUI menu or popover steals focus.
 func sendEditorAction(_ selector: Selector) {
+    if let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }),
+       let content = window.contentView {
+        func findEditor(_ view: NSView) -> EditorTextView? {
+            if let editor = view as? EditorTextView { return editor }
+            for sub in view.subviews {
+                if let found = findEditor(sub) { return found }
+            }
+            return nil
+        }
+        if let editor = findEditor(content) {
+            if window.firstResponder !== editor {
+                window.makeFirstResponder(editor)
+            }
+            if selector == Selector(("undo:")) {
+                editor.undoManager?.undo()
+                return
+            }
+            if selector == Selector(("redo:")) {
+                editor.undoManager?.redo()
+                return
+            }
+            if editor.responds(to: selector) {
+                NSApp.sendAction(selector, to: editor, from: nil)
+                return
+            }
+        }
+    }
     NSApp.sendAction(selector, to: nil, from: nil)
 }
 
@@ -117,14 +161,36 @@ struct MacNotepadCommands: Commands {
             Button("Save All") { store.saveAll() }
                 .keyboardShortcut("s", modifiers: [.command, .option])
             Divider()
+            Button("Print…") { sendEditorAction(#selector(NSView.printView(_:))) }
+                .keyboardShortcut("p", modifiers: .command)
+            Divider()
             Button("Reveal in Finder") { store.revealActiveFileInFinder() }
             Button("Copy File Path") { store.copyActiveFilePath() }
+        }
+
+        CommandGroup(after: .pasteboard) {
+            Button("Paste without Formatting") { sendEditorAction(#selector(EditorTextView.pasteWithoutFormatting(_:))) }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
         }
 
         CommandGroup(after: .textEditing) {
             Divider()
             Button("Find & Replace…") { withAnimation { store.showFindBar.toggle() } }
                 .keyboardShortcut("f", modifiers: .command)
+            Button("Find Next") {
+                if let tab = store.activeTab, !store.searchOptions.query.isEmpty {
+                    let count = SearchEngine.findMatches(in: tab.content, options: store.searchOptions).count
+                    if count > 0 { store.currentMatchIndex = (store.currentMatchIndex + 1) % count }
+                }
+            }
+            .keyboardShortcut("g", modifiers: .command)
+            Button("Find Previous") {
+                if let tab = store.activeTab, !store.searchOptions.query.isEmpty {
+                    let count = SearchEngine.findMatches(in: tab.content, options: store.searchOptions).count
+                    if count > 0 { store.currentMatchIndex = (store.currentMatchIndex - 1 + count) % count }
+                }
+            }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
             Button("Go to Line…") { sendEditorAction(#selector(EditorTextView.goToLine(_:))) }
                 .keyboardShortcut("l", modifiers: .command)
         }
@@ -180,6 +246,8 @@ struct MacNotepadCommands: Commands {
             Divider()
             Button("Toggle Checkbox") { sendEditorAction(#selector(EditorTextView.toggleCheckbox(_:))) }
                 .keyboardShortcut(.return, modifiers: .command)
+            Button("Clear Formatting") { sendEditorAction(#selector(EditorTextView.clearFormatting(_:))) }
+                .keyboardShortcut("\\", modifiers: [.command, .option])
             Button("Insert Today's Date") { sendEditorAction(#selector(EditorTextView.insertDate(_:))) }
                 .keyboardShortcut(";", modifiers: [.command, .shift])
         }

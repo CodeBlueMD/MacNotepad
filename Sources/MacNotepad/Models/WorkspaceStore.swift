@@ -35,6 +35,7 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var libraryRevision = 0
 
     private var fileWatchTimer: Timer?
+    public var openMainWindow: (() -> Void)?
 
     /// Recently closed tabs (newest last) for Reopen Closed Tab.
     private var closedTabs: [DocumentTab] = []
@@ -56,7 +57,10 @@ public final class WorkspaceStore: ObservableObject {
         return tabs.firstIndex { $0.id == id }
     }
 
-    public var activeTab: DocumentTab? { activeTabIndex.map { tabs[$0] } }
+    public var activeTab: DocumentTab? {
+        guard let idx = activeTabIndex, tabs.indices.contains(idx) else { return nil }
+        return tabs[idx]
+    }
 
     public var notesDirectory: URL {
         SessionManager.shared.ensureDefaultSaveDirectory(preferences: preferences)
@@ -65,9 +69,10 @@ public final class WorkspaceStore: ObservableObject {
     // MARK: - Tabs
 
     @discardableResult
-    public func newTab(title: String? = nil, content: String = "", language: SyntaxLanguage = .plainText, cursorAtEnd: Bool = false) -> UUID {
+    public func newTab(title: String? = nil, content: String = "", language: SyntaxLanguage? = nil, cursorAtEnd: Bool = false) -> UUID {
         let name = title ?? nextScratchTitle()
-        var tab = DocumentTab(title: name, content: content, isDirty: !content.isEmpty, language: language)
+        let resolvedLanguage = language ?? (preferences.liveMarkdownStyling ? .markdown : .plainText)
+        var tab = DocumentTab(title: name, content: content, isDirty: !content.isEmpty, language: resolvedLanguage)
         if cursorAtEnd {
             let lines = content.components(separatedBy: "\n")
             tab.cursorLine = lines.count
@@ -75,7 +80,15 @@ public final class WorkspaceStore: ObservableObject {
         }
         tabs.append(tab)
         activeTabID = tab.id
+        ensureMainWindowVisible()
         return tab.id
+    }
+
+    private func ensureMainWindowVisible() {
+        let hasVisibleMain = NSApp?.windows.contains(where: { $0.canBecomeMain && $0.isVisible && !($0 is NSPanel) }) ?? false
+        if !hasVisibleMain {
+            openMainWindow?()
+        }
     }
 
     /// New Markdown note.
@@ -84,10 +97,11 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     private func nextScratchTitle() -> String {
-        var n = 1
         let titles = Set(tabs.map(\.title))
-        while titles.contains("new \(n)") { n += 1 }
-        return "new \(n)"
+        if !titles.contains("Untitled") { return "Untitled" }
+        var n = 2
+        while titles.contains("Untitled \(n)") { n += 1 }
+        return "Untitled \(n)"
     }
 
     /// Closes a tab. Tabs with unsaved changes ask first (Save / Don't Save / Cancel).
@@ -179,6 +193,7 @@ public final class WorkspaceStore: ObservableObject {
                 flashStatus(error.localizedDescription)
             }
         }
+        ensureMainWindowVisible()
         NSApp?.activate(ignoringOtherApps: true)
     }
 

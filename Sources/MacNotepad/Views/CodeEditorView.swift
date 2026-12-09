@@ -178,6 +178,7 @@ public struct CodeEditorView: NSViewRepresentable {
         textView.autoresizingMask = [.width, .height]
         textView.language = tab.language
         textView.autoCloseBrackets = preferences.autoCloseBrackets
+        textView.liveMarkdownFormattingEnabled = preferences.liveMarkdownStyling
         #if compiler(>=6.0)
         if #available(macOS 15.0, *) {
             // Apple Intelligence Writing Tools (rewrite, proofread, summarize) on supported Macs.
@@ -259,6 +260,7 @@ public struct CodeEditorView: NSViewRepresentable {
 
         textView.language = tab.language
         textView.autoCloseBrackets = preferences.autoCloseBrackets
+        textView.liveMarkdownFormattingEnabled = preferences.liveMarkdownStyling
         textView.isContinuousSpellCheckingEnabled = preferences.spellCheckEnabled
         if textView.layoutManager?.showsInvisibleCharacters != preferences.showWhitespace {
             textView.layoutManager?.showsInvisibleCharacters = preferences.showWhitespace
@@ -338,7 +340,7 @@ public struct CodeEditorView: NSViewRepresentable {
             isDark: preferences.theme.isDark,
             fontFamily: preferences.fontFamily,
             effectiveFontSize: max(10, CGFloat(preferences.fontSize) * CGFloat(preferences.zoomPercentage) / 100.0),
-            liveMarkdown: preferences.liveMarkdownStyling && tab.language == .markdown,
+            liveMarkdown: preferences.liveMarkdownStyling && (tab.language == .markdown || tab.language == .plainText),
             isLarge: (tab.content as NSString).length > Self.largeFileThreshold
         )
     }
@@ -405,6 +407,7 @@ public struct CodeEditorView: NSViewRepresentable {
         var lastSyncedContent = ""
         private var pendingSync: DispatchWorkItem?
         private var needsFullRestyle = false
+        private var isHighlighting = false
         private var occurrenceRanges: [NSRange] = []
 
         init(_ parent: CodeEditorView) {
@@ -439,17 +442,22 @@ public struct CodeEditorView: NSViewRepresentable {
             return true
         }
 
-        /// Re-highlights only the lines touched by an edit, before layout runs.
-        public func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorageEditActions,
+        /// Re-highlights only the lines touched by an edit, after `editedRange` has been finalized
+        /// so attribute changes don't expand `textStorage.editedRange` and push the caret to the next line.
+        public func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                                 range editedRange: NSRange, changeInLength delta: Int) {
-            guard editedMask.contains(.editedCharacters) else { return }
+            guard editedMask.contains(.editedCharacters), !isHighlighting else { return }
+            isHighlighting = true
+            defer { isHighlighting = false }
+            textStorage.beginEditing()
             if needsFullRestyle {
                 needsFullRestyle = false
                 highlight(textStorage, in: NSRange(location: 0, length: textStorage.length))
-                return
+            } else {
+                let lines = (textStorage.string as NSString).lineRange(for: editedRange)
+                highlight(textStorage, in: lines)
             }
-            let lines = (textStorage.string as NSString).lineRange(for: editedRange)
-            highlight(textStorage, in: lines)
+            textStorage.endEditing()
         }
 
         func highlight(_ storage: NSTextStorage, in range: NSRange) {

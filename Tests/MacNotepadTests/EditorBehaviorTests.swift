@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 @testable import MacNotepad
 
 /// Drives the real `EditorTextView` (no window needed) to verify the editing commands.
@@ -138,6 +139,56 @@ final class EditorBehaviorTests: XCTestCase {
         let text = "- [ ] buy milk" as NSString
         XCTAssertEqual(MarkdownStyler.checkboxToggleRange(at: 3, in: text), NSRange(location: 3, length: 1))
         XCTAssertNil(MarkdownStyler.checkboxToggleRange(at: 10, in: text))
+    }
+
+    @MainActor
+    func testTypingOnUpperLineKeepsCaretInPlace() {
+        var tab = DocumentTab(title: "Test", content: "Line one\nLine two\nLine three\nLine four", language: .markdown)
+        let prefs = EditorPreferences()
+        let binding = SwiftUI.Binding(get: { tab }, set: { tab = $0 })
+        let view = CodeEditorView(tab: binding, preferences: prefs)
+        let coordinator = view.makeCoordinator()
+
+        let tv = editor(tab.content, language: .markdown, caret: 14) // "Line one\nLine |two..."
+        coordinator.textView = tv
+        coordinator.styleKey = CodeEditorView.StyleKey(
+            language: .markdown,
+            isDark: true,
+            fontFamily: "SF Mono",
+            effectiveFontSize: 13,
+            liveMarkdown: true,
+            isLarge: false
+        )
+        coordinator.palette = EditorPalette(key: coordinator.styleKey!)
+        tv.textStorage?.delegate = coordinator
+        tv.delegate = coordinator
+
+        for ch in "HELLO WORLD " {
+            type(tv, String(ch))
+        }
+
+        XCTAssertEqual(tv.string, "Line one\nLine HELLO WORLD two\nLine three\nLine four")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 14 + 12, length: 0))
+
+        // Delete backward on upper line must keep caret on that line too.
+        tv.deleteBackward(nil)
+        tv.deleteBackward(nil)
+        XCTAssertEqual(tv.string, "Line one\nLine HELLO WORLtwo\nLine three\nLine four")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 14 + 10, length: 0))
+
+        // Typing Markdown bold and newline on line 1 must keep caret in place.
+        tv.setSelectedRange(NSRange(location: 4, length: 0)) // "Line| one\n..."
+        for ch in " **bold**" {
+            type(tv, String(ch))
+        }
+        XCTAssertTrue(tv.string.hasPrefix("Line **bold** one\n"))
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 13, length: 0))
+
+        // Inserting a ``` fence (triggers needsFullRestyle) must also keep caret in place.
+        tv.insertNewline(nil)
+        type(tv, "```")
+        XCTAssertTrue(tv.string.hasPrefix("Line **bold**\n``` one\n"))
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 17, length: 0))
     }
 }
 

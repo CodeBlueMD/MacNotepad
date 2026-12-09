@@ -66,4 +66,66 @@ final class MacNotepadTests: XCTestCase {
         XCTAssertEqual(matches.count, 1)
         XCTAssertEqual(matches.first?.lineNumber, 2)
     }
+
+    #if canImport(AppKit)
+    func testRichPasteConverterPreservesFormatting() {
+        let html = """
+        <html><body>
+        <h1>Project Plan</h1>
+        <p>This is <b>bold</b>, <i>italic</i>, <s>old</s>, and a <a href="https://example.com">link</a>.</p>
+        </body></html>
+        """
+        let data = Data(html.utf8)
+        let attributed = try? NSAttributedString(
+            data: data,
+            options: [
+                .documentType: NSAttributedString.DocumentType.html,
+                .characterEncoding: String.Encoding.utf8.rawValue
+            ],
+            documentAttributes: nil
+        )
+        XCTAssertNotNil(attributed)
+        let markdown = RichPasteConverter.markdown(from: attributed!)
+        XCTAssertTrue(markdown.contains("# Project Plan"), "Expected H1 heading, got: \(markdown)")
+        XCTAssertTrue(markdown.contains("**bold**"), "Expected bold, got: \(markdown)")
+        XCTAssertTrue(markdown.contains("*italic*"), "Expected italic, got: \(markdown)")
+        XCTAssertTrue(markdown.contains("~~old~~"), "Expected strikethrough, got: \(markdown)")
+        XCTAssertTrue(markdown.contains("[link](https://example.com"), "Expected link, got: \(markdown)")
+    }
+
+    func testEditorBulletListAndEnterContinuation() {
+        let editor = EditorTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        editor.language = .markdown
+        editor.string = ""
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+
+        // 1. Click Bulleted List on empty line -> inserts "- " with 0-length caret at end
+        editor.makeBullet(nil)
+        XCTAssertEqual(editor.string, "- ")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 0))
+
+        // 2. Type item and press Enter -> continues bullet on next line
+        editor.insertText("First item", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.insertNewline(nil)
+        XCTAssertEqual(editor.string, "- First item\n- ")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: (editor.string as NSString).length, length: 0))
+
+        // 3. Type second item, then press Enter on normal line after clearing bullet
+        editor.insertText("Second item", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.clearFormatting(nil)
+        XCTAssertEqual(editor.string, "- First item\nSecond item")
+        editor.insertNewline(nil)
+        XCTAssertEqual(editor.string, "- First item\nSecond item\n")
+
+        // 4. Even in Plain Text with liveMarkdownFormattingEnabled = false, bullets continue on Enter and indent on Tab
+        editor.language = .plainText
+        editor.liveMarkdownFormattingEnabled = false
+        editor.string = "- 12"
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        editor.insertNewline(nil)
+        XCTAssertEqual(editor.string, "- 12\n- ")
+        editor.insertTab(nil)
+        XCTAssertEqual(editor.string, "- 12\n  - ")
+    }
+    #endif
 }

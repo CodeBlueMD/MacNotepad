@@ -299,22 +299,11 @@ public final class SessionManager {
     public static func defaultStarterTabs() -> [DocumentTab] {
         [
             DocumentTab(
-                title: "release-notes.md",
-                content: """
-                # MacNotepad — Release Notes
-                Modern Windows 11 Notepad design meets Notepad++ power — built natively for macOS.
-
-                ## Key Features
-                - **Persistent Unsaved Tabs (Hot Exit):** Scratch tabs are never lost on application close.
-                - **Default Save Location:** Pre-configured to `~/Documents/MacNotepad` (Quick Save or Cmd+S).
-                - **Modern Floating Find & Replace:** Regex (`.*`), Match Case (`Aa`), Match Whole Word, Previous/Next & Replace All.
-                - **Side-by-Side Diff & Merge View:** Compare any two tabs with live line diffing (`+added`, `~modified`, `-removed`).
-                - **Developer Text Tools:** JSON Pretty Print/Minify, Base64 Encode/Decode, Sort Lines, Deduplicate, & SHA-256 Hash.
-                """,
+                title: "Untitled",
+                content: "",
                 isDirty: false,
                 language: .markdown
-            ),
-            DocumentTab(title: "new 1")
+            )
         ]
     }
 }

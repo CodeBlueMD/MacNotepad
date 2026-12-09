@@ -8,18 +8,16 @@ CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
-# Locate compiled binary (Universal or single-arch)
-if [ -f ".build/apple/Products/Release/${APP_NAME}" ]; then
+# Locate or build compiled binary (Universal in CI, or fresh local release build)
+if [ "${SKIP_BUILD:-0}" = "1" ] && [ -f ".build/apple/Products/Release/${APP_NAME}" ]; then
   BIN_PATH=".build/apple/Products/Release/${APP_NAME}"
-elif [ -f ".build/out/Products/Release/${APP_NAME}" ]; then
-  # Newer SwiftPM (swift-build) puts multi-arch products here.
+elif [ "${SKIP_BUILD:-0}" = "1" ] && [ -f ".build/out/Products/Release/${APP_NAME}" ]; then
   BIN_PATH=".build/out/Products/Release/${APP_NAME}"
-elif [ -f ".build/release/${APP_NAME}" ]; then
-  BIN_PATH=".build/release/${APP_NAME}"
 else
   echo "Building release binary..."
   swift build -c release
-  BIN_PATH=".build/release/${APP_NAME}"
+  BIN_DIR="$(swift build -c release --show-bin-path)"
+  BIN_PATH="${BIN_DIR}/${APP_NAME}"
 fi
 
 rm -rf "${BUILD_DIR}"
